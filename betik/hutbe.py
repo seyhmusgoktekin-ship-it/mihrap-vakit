@@ -25,6 +25,8 @@ import os
 import re
 import struct
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -34,7 +36,8 @@ CIKTI = os.path.join(DIZIN, 'hutbe', 'guncel.json')
 KOK = 'https://dinhizmetleri.diyanet.gov.tr'
 LISTE = KOK + '/kategoriler/yayinlarimiz/hutbeler/' + urllib.parse.quote('türkçe')
 KAYNAK = 'Din Hizmetleri Genel Müdürlüğü'
-ZAMAN_ASIMI = 60
+ZAMAN_ASIMI = 30
+BEKLEMELER = (20, 60)  # Diyanet ara sıra el sıkışmada takılıyor: 3 deneme, aralarda bekle
 TSI = datetime.timezone(datetime.timedelta(hours=3))
 
 
@@ -277,10 +280,40 @@ def _adres(yol):
     return KOK + urllib.parse.quote(yol, safe='/%')  # liste yolları çoğu zaman zaten kodlanmış
 
 
-def getir(adres):
+def getir(adres, bekle=time.sleep):
     istek = urllib.request.Request(adres, headers={'User-Agent': 'mihrap-vakit'})
-    with urllib.request.urlopen(istek, timeout=ZAMAN_ASIMI) as y:
-        return y.read()
+    for n, sure in enumerate((*BEKLEMELER, None), 1):
+        try:
+            with urllib.request.urlopen(istek, timeout=ZAMAN_ASIMI) as y:
+                return y.read()
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or sure is None:
+                raise
+            hata = e
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if sure is None:
+                raise
+            hata = e
+        print(f'Bağlantı denemesi {n} olmadı ({hata}); {sure} sn sonra yeniden.', file=sys.stderr)
+        bekle(sure)
+
+
+def kayitli_tarih():
+    """hutbe/guncel.json'daki hutbenin tarihi (YYYY-MM-DD) ya da ''."""
+    try:
+        with open(CIKTI, encoding='utf-8') as f:
+            return json.load(f).get('tarih', '')
+    except (OSError, ValueError, AttributeError):
+        return ''
+
+
+def bu_hafta_kayitli_mi(bugun):
+    """Bu haftanın cuma hutbesi zaten kayıtlı mı? (Cuma sabahki denemeler o zaman siteye gitmez.)"""
+    try:
+        g = datetime.date.fromisoformat(kayitli_tarih())
+    except ValueError:
+        return False
+    return g.weekday() == 4 and 0 <= (g - bugun).days <= 6
 
 
 def hutbe_olustur(satir, word):
@@ -297,7 +330,14 @@ def hutbe_olustur(satir, word):
 def main():
     # Elle deneme: `python3 -I betik/hutbe.py 2026-10-30` o gün çalışmış gibi davranır.
     bugun = datetime.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else datetime.datetime.now(TSI).date()
-    satir = ilk_satir(getir(LISTE).decode('utf-8', 'replace'))
+    if bu_hafta_kayitli_mi(bugun):
+        print(f'Bu haftanın hutbesi zaten kayıtlı ({kayitli_tarih()}).')
+        return 0
+    try:
+        satir = ilk_satir(getir(LISTE).decode('utf-8', 'replace'))
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        print(f'Diyanet sitesine ulaşılamadı, eski dosya korunuyor: {e}', file=sys.stderr)
+        return 1
     if not bu_cuma_mi(satir.get('Tarih', ''), bugun):
         print(f"Bu haftanın hutbesi henüz yok (ilk satır: {satir.get('Tarih')}).")
         return 0
