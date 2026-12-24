@@ -3,7 +3,10 @@
 import datetime
 import os
 import sys
+import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 BURASI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BURASI)
@@ -83,6 +86,72 @@ class Liste(unittest.TestCase):
         html = 'ListData = null;' + satir.format(s='', t='23.10.2026', b='Aile') + satir.format(s='ms-alternating ', t='30.10.2026', b='Birlik &amp; Beraberlik')
         r = hutbe.ilk_satir(html)
         self.assertEqual((r['Tarih'], r['Title'], r['Word']), ('30.10.2026', 'Birlik & Beraberlik', '/Documents/Birlik & Beraberlik.doc'))
+
+
+class Getir(unittest.TestCase):
+    def cevap(self, veri=b'tamam'):
+        y = mock.MagicMock()
+        y.__enter__.return_value.read.return_value = veri
+        return y
+
+    def test_zaman_asiminda_yeniden_dener(self):
+        beklenen = []
+        hatalar = [urllib.error.URLError(TimeoutError('handshake')), TimeoutError('okuma'), self.cevap()]
+        with mock.patch('urllib.request.urlopen', side_effect=hatalar):
+            self.assertEqual(hutbe.getir('https://x', bekle=beklenen.append), b'tamam')
+        self.assertEqual(beklenen, list(hutbe.BEKLEMELER))
+
+    def test_hep_olmazsa_hata_verir(self):
+        with mock.patch('urllib.request.urlopen', side_effect=urllib.error.URLError('yok')):
+            with self.assertRaises(urllib.error.URLError):
+                hutbe.getir('https://x', bekle=lambda s: None)
+
+    def test_404te_beklemez(self):
+        hata = urllib.error.HTTPError('https://x', 404, 'yok', {}, None)
+        with mock.patch('urllib.request.urlopen', side_effect=hata) as u:
+            with self.assertRaises(urllib.error.HTTPError):
+                hutbe.getir('https://x', bekle=lambda s: self.fail('beklememeli'))
+        self.assertEqual(u.call_count, 1)
+
+
+class Kayitli(unittest.TestCase):
+    def setUp(self):
+        self.dizin = tempfile.TemporaryDirectory()
+        self.yol = os.path.join(self.dizin.name, 'guncel.json')
+        self.eski = hutbe.CIKTI
+        hutbe.CIKTI = self.yol
+
+    def tearDown(self):
+        hutbe.CIKTI = self.eski
+        self.dizin.cleanup()
+
+    def yaz(self, tarih):
+        with open(self.yol, 'w', encoding='utf-8') as f:
+            f.write('{"tarih": "%s"}' % tarih)
+
+    def test_bu_hafta_kayitli(self):
+        self.yaz('2026-12-18')
+        self.assertTrue(hutbe.bu_hafta_kayitli_mi(datetime.date(2026, 12, 17)))
+        self.assertTrue(hutbe.bu_hafta_kayitli_mi(datetime.date(2026, 12, 18)))
+        self.assertFalse(hutbe.bu_hafta_kayitli_mi(datetime.date(2026, 12, 24)))
+
+    def test_dosya_yok_ya_da_bozuk(self):
+        self.assertFalse(hutbe.bu_hafta_kayitli_mi(datetime.date(2026, 12, 18)))
+        with open(self.yol, 'w') as f:
+            f.write('bozuk')
+        self.assertFalse(hutbe.bu_hafta_kayitli_mi(datetime.date(2026, 12, 18)))
+
+    def test_kayitliysa_siteye_gitmez(self):
+        self.yaz('2026-12-25')
+        with mock.patch.object(hutbe, 'getir', side_effect=AssertionError('siteye gitmemeli')), \
+                mock.patch.object(sys, 'argv', ['hutbe.py', '2026-12-25']):
+            self.assertEqual(hutbe.main(), 0)
+
+    def test_siteye_ulasilamazsa_1_doner(self):
+        self.yaz('2026-12-18')
+        with mock.patch.object(hutbe, 'getir', side_effect=urllib.error.URLError('zaman aşımı')), \
+                mock.patch.object(sys, 'argv', ['hutbe.py', '2026-12-24']):
+            self.assertEqual(hutbe.main(), 1)
 
 
 if __name__ == '__main__':
